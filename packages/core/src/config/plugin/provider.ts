@@ -14,6 +14,9 @@ import { Variant } from "../../variant.js"
 import { ConfigIntegration } from "../integration.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
 
+// The model key that stands for every model of a provider the config does not name.
+const WILDCARD = "*"
+
 export const Plugin = define({
   id: "opencode.config.provider",
   effect: Effect.fn(function* (ctx) {
@@ -61,6 +64,7 @@ export const Plugin = define({
         const { current, source, changed } = overlayProvider(providers, providerID, item)
         const definitions = new Map<string, { readonly inherit: boolean; readonly base?: Model.Info }>()
         for (const [id, config] of Object.entries(item.models ?? {})) {
+          if (id === WILDCARD) continue
           const base = source?.models.get(config.modelID ?? id) ?? source?.models.get(id)
           const inherit = changed || !current?.models.has(id)
           // Bind the source at this point in the provider fold. Later source edits/removal
@@ -84,7 +88,7 @@ export const Plugin = define({
       }
       for (const [item, definition] of next) {
         for (const [id, config] of Object.entries(item.models ?? {})) {
-          if (config.limit === undefined) continue
+          if (id === WILDCARD || config.limit === undefined) continue
           providers.models.update(definition.providerID, id, (model) => {
             model.limit = { ...model.limit, ...config.limit }
           })
@@ -101,7 +105,18 @@ export const Plugin = define({
       if (configuredDefault !== undefined) models.default.set(configuredDefault.providerID, configuredDefault.model)
       for (const [item, definition] of sources.models) {
         const providerID = definition.providerID
+        const wildcard = item.models?.[WILDCARD]
+        // The wildcard entry is the provider's default for models this config does not name, so it is applied
+        // before the entries below: `"*": { "disabled": true }` hides a large catalog and a named
+        // `"disabled": false` brings one model back. Only `disabled` is read from the wildcard entry.
+        if (wildcard?.disabled !== undefined)
+          for (const model of models.list(providerID))
+            if (model.enabled === wildcard.disabled)
+              models.update(providerID, model.id, (draft) => {
+                draft.enabled = !wildcard.disabled
+              })
         for (const [id, config] of Object.entries(item.models ?? {})) {
+          if (id === WILDCARD) continue
           const source = definition.models.get(id)
           const existing = models.get(providerID, id)
           const hadVariants = (existing?.variants.length ?? 0) > 0
@@ -112,7 +127,7 @@ export const Plugin = define({
             item,
             providerID,
             id,
-            config,
+            withWildcard(config, wildcard),
             inherit && source?.base ? { base: source.base } : undefined,
           )
           // Inherited variants are spelled for the base model's package, so a package override needs fresh ones.
@@ -159,7 +174,10 @@ export function integrate(providers: ProviderEditor, document: ConfigIntegration
     const { source } = overlayProvider(providers, providerID, item, document.integrationID)
     // An integration lists the models it routes: each starts again from the catalog and takes the provider's
     // package and URL. Its models are complete here, so later model transforms and config apply on top.
+    // The config wildcard is not read: the integration names every model it routes, so `"*"` would only
+    // create a model keyed `"*"`.
     for (const [id, config] of Object.entries(item.models ?? {})) {
+      if (id === WILDCARD) continue
       overlay(providers.models, providers.get(providerID)?.provider.package, item, providerID, id, config, {
         base: source?.models.get(config.modelID ?? id) ?? source?.models.get(id),
       })
@@ -271,4 +289,13 @@ function overlay(
     }
     if (config.disabled !== undefined) model.enabled = !config.disabled
   })
+}
+
+// Fills in the wildcard entry's `disabled` for a model this config names without choosing its own state.
+function withWildcard(
+  config: NonNullable<ConfigProvider.Info["models"]>[string],
+  wildcard: NonNullable<ConfigProvider.Info["models"]>[string] | undefined,
+) {
+  if (wildcard?.disabled === undefined || config.disabled !== undefined) return config
+  return { ...config, disabled: wildcard.disabled }
 }

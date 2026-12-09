@@ -1335,4 +1335,50 @@ describe("ConfigProviderPlugin.Plugin", () => {
       }),
     ),
   )
+
+  it.effect("applies a wildcard model entry to the models config does not name", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const providerID = Provider.ID.make("custom")
+      const hiddenID = Model.ID.make("paid")
+      const keptID = Model.ID.make("free")
+      const namedID = Model.ID.make("router")
+      yield* providers.transform((editor) => {
+        editor.models.update(providerID, hiddenID, () => {})
+        editor.models.update(providerID, keptID, () => {})
+        editor.models.update(providerID, namedID, () => {})
+      })
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              custom: {
+                package: "aisdk:@ai-sdk/openai-compatible",
+                models: {
+                  "*": { disabled: true },
+                  free: { disabled: false },
+                  router: { name: "Router", limit: { context: 100 } },
+                },
+              },
+            },
+          }),
+        }),
+      ])
+
+      expect((yield* models.get(providerID, hiddenID))?.enabled).toBe(false)
+      expect((yield* models.get(providerID, keptID))?.enabled).toBe(true)
+      // A named model that does not choose its own state keeps the wildcard's.
+      expect((yield* models.get(providerID, namedID))?.enabled).toBe(false)
+      expect((yield* models.get(providerID, namedID))?.name).toBe("Router")
+      expect((yield* models.available()).map((model) => model.id)).toEqual([keptID])
+      expect(
+        (yield* models.all())
+          .filter((model) => model.providerID === providerID)
+          .map((model) => model.id)
+          .toSorted(),
+      ).toEqual([hiddenID, keptID, namedID].toSorted())
+    }),
+  )
 })

@@ -118,5 +118,13 @@ export class Info extends Schema.Class<Info>("Config.Provider")({
   // Defaults for every model of this provider; model compatibility overrides individual fields.
   compatibility: ProviderCompatibility.pipe(optional),
   ...Overlays,
-  models: Schema.Record(Schema.String, ModelConfig).pipe(optional),
+  // Keyed by model ID. The key "*" is the default for the models this config does not name, and only its
+  // `disabled` field is read: `"*": { "disabled": true }` hides a provider's whole catalog and a named
+  // `"disabled": false` keeps one model available.
+  models: Schema.Record(Schema.String, ModelConfig)
+    .annotate({
+      description:
+        'Model overrides keyed by model ID. The key "*" sets the default for models this config does not name, and only its "disabled" field is read there.',
+    })
+    .pipe(optional),
 }) {}
