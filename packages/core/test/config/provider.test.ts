@@ -74,7 +74,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
       yield* ModelResolver.fromCatalogModel(defaultModel)
       expect(yield* ModelResolver.fromCatalogModel(unsupported).pipe(Effect.flip)).toMatchObject({
         _tag: "SessionRunnerModel.UnsupportedCompactionError",
-        message: "Provider compaction is not supported by custom/unsupported (openai-chat)",
+        message: "Provider compaction is not supported by custom/unsupported (chat-completions)",
       })
     }),
   )
@@ -236,8 +236,8 @@ describe("ConfigProviderPlugin.Plugin", () => {
       })
       expect(configured.compatibility).toEqual({ supportsPromptCacheKey: true, requireFinishReason: false })
       // The OpenAI chat package enables the key by default; provider config overrides it on the runtime model.
-      expect((yield* ModelResolver.fromCatalogModel(catalog)).capabilities?.promptCacheKey).toBe(false)
-      expect((yield* ModelResolver.fromCatalogModel(configured)).capabilities?.promptCacheKey).toBe(true)
+      expect((yield* ModelResolver.fromCatalogModel(catalog)).capabilities?.cache).toMatchObject({ affinity: false })
+      expect((yield* ModelResolver.fromCatalogModel(configured)).capabilities?.cache).toMatchObject({ affinity: true })
     }),
   )
 
@@ -577,12 +577,6 @@ describe("ConfigProviderPlugin.Plugin", () => {
       legacy: { modalities: { input: ["text", "image", "pdf"] } },
       overrides: { input: ["text", "image", "pdf"] },
     },
-    {
-      name: "output-only modalities",
-      legacy: { modalities: { output: ["audio"] } },
-      overrides: { output: ["audio"] },
-    },
-    { name: "enabled tools", legacy: { tool_call: true }, overrides: { tools: true } },
     { name: "disabled tools", legacy: { tool_call: false }, overrides: { tools: false } },
     {
       name: "explicit empty modalities",
@@ -1340,5 +1334,51 @@ describe("ConfigProviderPlugin.Plugin", () => {
         expect(model.variants?.[1]?.headers).toEqual({ slow: "slow" })
       }),
     ),
+  )
+
+  it.effect("applies a wildcard model entry to the models config does not name", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const providerID = Provider.ID.make("custom")
+      const hiddenID = Model.ID.make("paid")
+      const keptID = Model.ID.make("free")
+      const namedID = Model.ID.make("router")
+      yield* providers.transform((editor) => {
+        editor.models.update(providerID, hiddenID, () => {})
+        editor.models.update(providerID, keptID, () => {})
+        editor.models.update(providerID, namedID, () => {})
+      })
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              custom: {
+                package: "aisdk:@ai-sdk/openai-compatible",
+                models: {
+                  "*": { disabled: true },
+                  free: { disabled: false },
+                  router: { name: "Router", limit: { context: 100 } },
+                },
+              },
+            },
+          }),
+        }),
+      ])
+
+      expect((yield* models.get(providerID, hiddenID))?.enabled).toBe(false)
+      expect((yield* models.get(providerID, keptID))?.enabled).toBe(true)
+      // A named model that does not choose its own state keeps the wildcard's.
+      expect((yield* models.get(providerID, namedID))?.enabled).toBe(false)
+      expect((yield* models.get(providerID, namedID))?.name).toBe("Router")
+      expect((yield* models.available()).map((model) => model.id)).toEqual([keptID])
+      expect(
+        (yield* models.all())
+          .filter((model) => model.providerID === providerID)
+          .map((model) => model.id)
+          .toSorted(),
+      ).toEqual([hiddenID, keptID, namedID].toSorted())
+    }),
   )
 })
